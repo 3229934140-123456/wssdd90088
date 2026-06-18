@@ -47,6 +47,8 @@ class MaterialParser:
         self.keywords = self._load_keywords()
         self.items: List[MaterialItem] = []
         self.default_year = self._detect_default_year()
+        self.quality_issues: List[dict] = []
+        self._raw_front_matters: dict = {}
 
     def _load_keywords(self) -> List[str]:
         if not self.keywords_file or not os.path.exists(self.keywords_file):
@@ -175,11 +177,18 @@ class MaterialParser:
     def _parse_file(self, filepath: str) -> Optional[MaterialItem]:
         filename = os.path.basename(filepath)
         ext = os.path.splitext(filename)[1].lower()
+        rel_path = os.path.relpath(filepath, self.materials_dir) if self.materials_dir in filepath else filename
+        issues = []
+
         try:
             with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
                 raw = f.read()
         except Exception as e:
-            print(f"[警告] 读取文件失败 {filename}: {e}")
+            issues.append(f'读取失败: {e}')
+            self.quality_issues.append({
+                'file': rel_path, 'filename': filename,
+                'issues': issues, 'level': 'error'
+            })
             return None
 
         data = {}
@@ -189,11 +198,14 @@ class MaterialParser:
         if ext in ['.md', '.txt']:
             front_matter, body_content = self._parse_front_matter(raw)
 
+        self._raw_front_matters[filename] = front_matter
+
         if ext == '.json':
             try:
                 data = json.loads(raw)
             except Exception:
                 data = {'content': raw}
+                issues.append('JSON解析失败，按纯文本处理')
         elif ext in ['.yaml', '.yml']:
             try:
                 data = yaml.safe_load(raw) or {}
@@ -201,33 +213,68 @@ class MaterialParser:
                     data = {'content': str(data)}
             except Exception:
                 data = {'content': raw}
+                issues.append('YAML解析失败，按纯文本处理')
         else:
             data = {'content': body_content}
             data.update(front_matter)
 
         content = str(data.get('content', data.get('body', data.get('text', body_content))))
-        title = str(data.get('title', extract_title(content, filename))).strip()
-        title = re.sub(r'^title[:：]\s*', '', title)
+
+        has_explicit_title = 'title' in data or 'title' in front_matter
+        title_raw = str(data.get('title', extract_title(content, filename))).strip()
+        title = re.sub(r'^title[:：]\s*', '', title_raw)
+        if not title or len(title) < 3:
+            issues.append('缺标题（仅文件名兜底）')
+        elif not has_explicit_title:
+            issues.append('缺显式title字段（自动从内容推断）')
+
         summary = str(data.get('summary', data.get('abstract', extract_summary(content))))
-        source = str(data.get('source', data.get('from', data.get('publisher', self._extract_source_from_filename(filename, content))))).strip()
-        source = re.sub(r'^source[:：]\s*', '', source)
+
+        has_explicit_source = 'source' in data or 'from' in data or 'publisher' in data or 'source' in front_matter
+        source_raw = str(data.get('source', data.get('from', data.get('publisher', self._extract_source_from_filename(filename, content))))).strip()
+        source = re.sub(r'^source[:：]\s*', '', source_raw)
+        if not source or source == '未知来源' or len(source) < 2:
+            issues.append('缺来源')
+        elif not has_explicit_source:
+            issues.append('缺显式source字段（从文件名推断）')
+
         publish_time_str = data.get('publish_time', data.get('time', data.get('date', data.get('timestamp', ''))))
+        has_explicit_time = bool(publish_time_str)
 
         publish_time = None
+        time_source = '未识别'
         if publish_time_str:
             publish_time = parse_datetime(str(publish_time_str), self.default_year)
+            if publish_time:
+                time_source = 'front_matter'
         if not publish_time:
             publish_time = extract_date_from_content(content, self.default_year)
+            if publish_time:
+                time_source = '正文推断'
+                issues.append('时间从正文推断，建议补充publish_time字段')
         if not publish_time:
             publish_time = self._extract_time_from_filename(filename)
+            if publish_time:
+                time_source = '文件名推断'
+                issues.append('时间从文件名推断，精度可能不足')
 
-        source_type = classify_source(
-            source, title, content
-        )
+        if not publish_time:
+            issues.append('时间无法识别，将排在时间线末尾')
+            time_source = '无法识别'
+
+        if publish_time:
+            now = datetime.now()
+            if publish_time.year < 2000 or publish_time > now:
+                issues.append(f'时间异常: {publish_time.strftime("%Y-%m-%d")}，请核对')
+
+        source_type = classify_source(source, title, content)
 
         keywords_hits = extract_keywords_hits(content, self.keywords) + extract_keywords_hits(title, self.keywords)
         keywords_hits = list(dict.fromkeys(keywords_hits))
         keyword_score = count_keyword_frequency(content, self.keywords) + count_keyword_frequency(title, self.keywords) * 2
+
+        if not keywords_hits:
+            issues.append('未命中任何关键词，可能与事件关联度低')
 
         engagement = int(data.get('views', data.get('read', data.get('engagement', data.get('likes', 0)))) or 0)
 
@@ -245,6 +292,23 @@ class MaterialParser:
             keyword_score=keyword_score,
             engagement=engagement
         )
+
+        level = 'error' if any(k in ''.join(issues) for k in ['无法识别', '读取失败']) else ('warning' if issues else 'ok')
+        if issues or level != 'ok':
+            self.quality_issues.append({
+                'file': rel_path,
+                'filename': filename,
+                'filepath': filepath,
+                'title': title[:60],
+                'source': source[:40],
+                'publish_time': publish_time.strftime('%Y-%m-%d %H:%M') if publish_time else '未知',
+                'time_source': time_source,
+                'source_type': source_type,
+                'keyword_score': keyword_score,
+                'issues': issues,
+                'level': level
+            })
+
         return item
 
     def _extract_source_from_filename(self, filename: str, content: str) -> str:
@@ -274,4 +338,77 @@ class MaterialParser:
 
     def get_sorted_by_engagement(self) -> List[MaterialItem]:
         return sorted(self.items, key=lambda x: (x.engagement + x.keyword_score * 100), reverse=True)
+
+    def generate_quality_report(self) -> dict:
+        total = len(self._list_files())
+        parsed = len(self.items)
+        errors = [q for q in self.quality_issues if q['level'] == 'error']
+        warnings = [q for q in self.quality_issues if q['level'] == 'warning']
+        ok_count = parsed - len(errors) - len(warnings)
+
+        missing_title = [q for q in self.quality_issues if any('缺标题' in i or '缺显式title' in i for i in q['issues'])]
+        missing_source = [q for q in self.quality_issues if any('缺来源' in i or '缺显式source' in i for i in q['issues'])]
+        missing_time = [q for q in self.quality_issues if any('时间无法识别' in i for i in q['issues'])]
+        inferred_time = [q for q in self.quality_issues if any('正文推断' in i or '文件名推断' in i for i in q['issues'])]
+        abnormal_time = [q for q in self.quality_issues if any('时间异常' in i for i in q['issues'])]
+        no_keyword = [q for q in self.quality_issues if any('未命中任何关键词' in i for i in q['issues'])]
+
+        return {
+            'summary': {
+                'total_files': total,
+                'parsed_ok': parsed,
+                'error_count': len(errors),
+                'warning_count': len(warnings),
+                'clean_count': max(ok_count, 0),
+                'quality_score': round(max(parsed - len(errors) - len(warnings) * 0.5, 0) / max(parsed, 1) * 100, 1)
+            },
+            'breakdown': {
+                'missing_title_or_inferred': missing_title,
+                'missing_source_or_inferred': missing_source,
+                'missing_time': missing_time,
+                'inferred_time': inferred_time,
+                'abnormal_time': abnormal_time,
+                'no_keyword_hit': no_keyword
+            },
+            'all_issues': self.quality_issues
+        }
+
+    def format_quality_report_text(self) -> str:
+        report = self.generate_quality_report()
+        s = report['summary']
+        lines = []
+        lines.append("=" * 70)
+        lines.append(f"  材料导入质量报告  (得分: {s['quality_score']}/100)")
+        lines.append("=" * 70)
+        lines.append(f"  总文件数: {s['total_files']}    成功解析: {s['parsed_ok']}")
+        lines.append(f"  完美质量: {s['clean_count']}    警告: {s['warning_count']}    错误: {s['error_count']}")
+        lines.append("-" * 70)
+
+        b = report['breakdown']
+        sections = [
+            ('[T] 缺标题或自动推断', b['missing_title_or_inferred']),
+            ('[S] 缺来源或自动推断', b['missing_source_or_inferred']),
+            ('[t] 时间无法识别', b['missing_time']),
+            ('[~] 时间由正文/文件名推断', b['inferred_time']),
+            ('[!] 时间异常(超出合理范围)', b['abnormal_time']),
+            ('[K] 未命中任何关键词', b['no_keyword_hit'])
+        ]
+        any_issue = False
+        for label, items in sections:
+            if items:
+                any_issue = True
+                lines.append(f"\n  {label} ({len(items)} 条):")
+                for q in items[:30]:
+                    tag = 'E' if q['level'] == 'error' else 'W'
+                    lines.append(f"    [{tag}] {q['file']}")
+                    for issue in q['issues'][:3]:
+                        lines.append(f"        - {issue}")
+                    lines.append(f"        -> 标题:{q['title'][:40]} | 来源:{q['source'][:30]} | 时间:{q['publish_time']}({q['time_source']})")
+        if not any_issue:
+            lines.append("\n  ✅ 所有材料字段完整，无需人工补齐")
+
+        if len(report['all_issues']) > 30:
+            lines.append(f"\n  ... 其余 {len(report['all_issues']) - 30} 条问题已省略，可查看结构化JSON报告")
+        lines.append("\n" + "=" * 70)
+        return '\n'.join(lines)
 

@@ -9,9 +9,14 @@ import hashlib
 
 from config import (
     OFFICIAL_KEYWORDS, MEDIA_KEYWORDS, CUSTOMER_SERVICE_KEYWORDS,
+    SOCIAL_MEDIA_GENERIC,
     SOURCE_TYPE_OFFICIAL, SOURCE_TYPE_MEDIA, SOURCE_TYPE_CS,
     SOURCE_TYPE_SOCIAL, SOURCE_TYPE_OTHER
 )
+
+CS_KEYWORDS_SORTED = sorted(CUSTOMER_SERVICE_KEYWORDS, key=len, reverse=True)
+OFFICIAL_KEYWORDS_SORTED = sorted(OFFICIAL_KEYWORDS, key=len, reverse=True)
+MEDIA_KEYWORDS_SORTED = sorted(MEDIA_KEYWORDS, key=len, reverse=True)
 
 DATE_PATTERNS = [
     r'(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}[日\s]*\d{0,2}[:：]?\d{0,2}[:：]?\d{0,2})',
@@ -50,28 +55,40 @@ def extract_date_from_content(content: str, default_year: int = None) -> Optiona
 
 def classify_source(source: str, title: str = '', content: str = '') -> str:
     source_only = source.strip()
-    for kw in CUSTOMER_SERVICE_KEYWORDS:
-        if kw in source_only:
-            return SOURCE_TYPE_CS
-    for kw in MEDIA_KEYWORDS:
-        if kw in source_only:
-            return SOURCE_TYPE_MEDIA
-    for kw in OFFICIAL_KEYWORDS:
-        if kw in source_only:
-            return SOURCE_TYPE_OFFICIAL
-    if any(s in source.lower() for s in ['weibo', '微博', 'zhihu', '知乎', 'douyin', '抖音', 'bilibili', 'b站', 'tieba', '贴吧', 'xiaohongshu', '小红书']):
-        return SOURCE_TYPE_SOCIAL
 
-    combined = f"{title} {content[:200]}"
-    for kw in CUSTOMER_SERVICE_KEYWORDS:
+    for kw in CS_KEYWORDS_SORTED:
+        if kw in source_only:
+            return SOURCE_TYPE_CS
+
+    for kw in OFFICIAL_KEYWORDS_SORTED:
+        if kw in source_only:
+            return SOURCE_TYPE_OFFICIAL
+
+    for kw in MEDIA_KEYWORDS_SORTED:
+        if kw in source_only:
+            return SOURCE_TYPE_MEDIA
+
+    for s in SOCIAL_MEDIA_GENERIC:
+        if s in source.lower():
+            is_official_social = any(okw in source_only for okw in ['官方', '公司', '企业', '集团', '政务', '认证'])
+            if is_official_social:
+                return SOURCE_TYPE_OFFICIAL
+            return SOURCE_TYPE_SOCIAL
+
+    combined = f"{title} {content[:300]}"
+
+    for kw in CS_KEYWORDS_SORTED:
         if kw in combined:
             return SOURCE_TYPE_CS
-    for kw in MEDIA_KEYWORDS:
-        if kw in combined:
-            return SOURCE_TYPE_MEDIA
-    for kw in OFFICIAL_KEYWORDS:
+
+    for kw in OFFICIAL_KEYWORDS_SORTED:
         if kw in combined:
             return SOURCE_TYPE_OFFICIAL
+
+    for kw in MEDIA_KEYWORDS_SORTED:
+        if kw in combined:
+            return SOURCE_TYPE_MEDIA
+
     return SOURCE_TYPE_OTHER
 
 

@@ -163,46 +163,192 @@ class NodeExtractor:
         timeline.sort(key=lambda x: x['time'])
         return timeline
 
-    def interactive_confirm(self):
-        if not self.nodes:
-            self.extract_all()
-        print("\n" + "=" * 70)
-        print("  关键节点抽取 - 请逐一确认或剔除")
-        print("=" * 70)
+    def _format_item_row(self, idx: int, item: MaterialItem, mark: str = ' ') -> str:
+        pt = item.publish_time.strftime('%Y-%m-%d %H:%M') if item.publish_time else '????-??-?? ??:??'
+        stype_map = {'official': '官方', 'media': '媒体', 'customer_service': '客服', 'social': '社交', 'other': '其他'}
+        stype = stype_map.get(item.source_type, item.source_type)
+        title = item.title[:50] + ('...' if len(item.title) > 50 else '')
+        source = item.source[:25] + ('...' if len(item.source) > 25 else '')
+        return f"  {mark}{idx:>3}. [{pt}] [{stype:<4}] {title:<52} | {source}"
+
+    def _print_overview(self):
         node_order = ['first_post', 'first_media', 'first_official', 'peak']
-        for idx, ntype in enumerate(node_order, 1):
+        print("\n" + "=" * 70)
+        print("  关键节点工作台 - 总览")
+        print("=" * 70)
+        print(f"  {'编号':<4} {'节点类型':<12} {'状态':<6} {'置信度':<8} {'时间':<18} {'标题/来源'}")
+        print("  " + "-" * 68)
+        for i, ntype in enumerate(node_order, 1):
             node = self.nodes.get(ntype)
             if not node:
                 continue
-            print(f"\n[{idx}] {node.node_name}")
-            print(f"    置信度: {int(node.score * 100)}%")
-            print(f"    依据: {node.reason}")
-            if node.item:
-                pt = node.item.publish_time.strftime('%Y-%m-%d %H:%M') if node.item.publish_time else '未知'
-                print(f"    时间: {pt}")
-                print(f"    标题: {node.item.title[:60]}")
-                print(f"    来源: {node.item.source}")
-            if node.candidates:
-                print(f"    其他候选 ({len(node.candidates)}个):")
-                for ci, cand in enumerate(node.candidates, 1):
-                    pt = cand.publish_time.strftime('%m-%d %H:%M') if cand.publish_time else '?'
-                    print(f"      [{ci}] {pt} | {cand.title[:50]} | {cand.source}")
-            prompt = f"    操作: [回车确认] [n编号] 切换候选 [x] 剔除  > "
-            try:
-                choice = input(prompt).strip().lower()
-            except EOFError:
-                choice = ''
-            if choice == 'x':
-                node.confirmed = False
-                print(f"    -> 已剔除")
-            elif choice.startswith('n') and choice[1:].isdigit():
-                n = int(choice[1:]) - 1
-                if 0 <= n < len(node.candidates):
-                    old = node.item
-                    node.item = node.candidates[n]
-                    node.candidates[n] = old
-                    print(f"    -> 已切换为候选[{n+1}]")
+            status_icon = '✅' if node.confirmed and node.item else ('❌' if not node.confirmed else '⚠')
+            score = f"{int(node.score * 100)}%"
+            if node.item and node.item.publish_time:
+                pt = node.item.publish_time.strftime('%Y-%m-%d %H:%M')
             else:
+                pt = '—'
+            title = (node.item.title[:38] + '...') if node.item and len(node.item.title) > 38 else (node.item.title if node.item else '(无匹配)')
+            src = f" / {node.item.source[:20]}" if node.item else ''
+            print(f"  [{i}]  {node.node_name:<10} {status_icon}   {score:<7} {pt:<18} {title}{src}")
+        print("  " + "-" * 68)
+        print("  命令说明: [1-4] 进入节点详情 | [a] 全部确认 | [l] 列出全量材料 | [q] 完成并退出")
+        print("=" * 70)
+
+    def _print_node_detail(self, node: ExtractedNode, nid: int):
+        stype_map = {'official': '官方', 'media': '媒体', 'customer_service': '客服', 'social': '社交', 'other': '其他'}
+        print(f"\n{'=' * 70}")
+        print(f"  [{nid}] {node.node_name} 详情")
+        print(f"{'=' * 70}")
+        if node.confirmed and node.item:
+            stype = stype_map.get(node.item.source_type, node.item.source_type)
+            pt = node.item.publish_time.strftime('%Y-%m-%d %H:%M') if node.item.publish_time else '未知'
+            print(f"  当前已选:")
+            print(f"    时间:     {pt}")
+            print(f"    标题:     {node.item.title}")
+            print(f"    来源:     {node.item.source}  [{stype}]")
+            print(f"    文件:     {node.item.filename}")
+            print(f"    关键词:   {', '.join(node.item.keywords_hits[:8]) or '(无)'}")
+            print(f"    置信度:   {int(node.score * 100)}%")
+            print(f"    判定依据: {node.reason}")
+        elif not node.item:
+            print("  ⚠  当前无匹配材料")
+        else:
+            print("  ❌ 当前节点已剔除")
+        print()
+
+        if node.candidates:
+            print(f"  候选材料 ({len(node.candidates)} 条):")
+            for ci, cand in enumerate(node.candidates, 1):
+                stype = stype_map.get(cand.source_type, cand.source_type)
+                pt = cand.publish_time.strftime('%m-%d %H:%M') if cand.publish_time else '?'
+                title = cand.title[:50] + ('...' if len(cand.title) > 50 else '')
+                print(f"    c{ci:>2}. [{pt}] [{stype}] {title}")
+                print(f"         来源: {cand.source[:40]}")
+        else:
+            print("  (无候选材料)")
+        print()
+        print("  可用操作:")
+        print("    [回车] 返回总览")
+        print("    [cN] 用候选第N条替换当前（如 c1, c2）")
+        print("    [m]  从全部材料中手动指定")
+        print("    [x]  剔除该节点（标记为无此节点）")
+        print("    [r]  重置为系统自动抽取的结果")
+
+    def _select_manual(self, node: ExtractedNode):
+        print(f"\n  -> 从全部 {len(self.items)} 条材料中手动指定:")
+        print("     输入关键词过滤（回车显示全部，q 取消）: ", end='')
+        try:
+            kw = input().strip().lower()
+        except EOFError:
+            return
+        if kw == 'q':
+            return
+        filtered = []
+        if kw:
+            for it in self.items:
+                if kw in it.title.lower() or kw in it.source.lower() or kw in it.content[:2000].lower():
+                    filtered.append(it)
+            print(f"     匹配到 {len(filtered)} 条:")
+        else:
+            filtered = self.items
+            print(f"     共 {len(filtered)} 条（最多显示30条）:")
+
+        show_items = filtered[:30]
+        for i, it in enumerate(show_items, 1):
+            print(self._format_item_row(i, it))
+
+        print("\n     输入序号指定（回车取消）: ", end='')
+        try:
+            choice = input().strip()
+        except EOFError:
+            return
+        if choice.isdigit():
+            n = int(choice) - 1
+            if 0 <= n < len(show_items):
+                selected = show_items[n]
+                if node.item:
+                    node.candidates.insert(0, node.item)
+                node.item = selected
+                node.score = 1.0
                 node.confirmed = True
-                print(f"    -> 已确认")
+                node.reason = f'人工指定: {selected.source} - {selected.title[:30]}'
+                print(f"     -> 已设置为: {selected.title[:50]}")
+
+    def interactive_workbench(self):
+        if not self.nodes:
+            self.extract_all()
+        node_order = ['first_post', 'first_media', 'first_official', 'peak']
+
+        while True:
+            self._print_overview()
+            try:
+                choice = input("  输入命令 > ").strip().lower()
+            except EOFError:
+                choice = 'q'
+
+            if choice in ('q', 'quit', 'exit', ''):
+                print("  -> 节点工作台完成")
+                break
+            if choice in ('a', 'all'):
+                for ntype in node_order:
+                    node = self.nodes.get(ntype)
+                    if node and node.item:
+                        node.confirmed = True
+                print("  -> 已确认所有节点")
+                break
+            if choice in ('l', 'list'):
+                print(f"\n  全量材料列表（共 {len(self.items)} 条）:")
+                for i, it in enumerate(self.items, 1):
+                    print(self._format_item_row(i, it))
+                continue
+            if choice.isdigit() and 1 <= int(choice) <= 4:
+                nid = int(choice)
+                ntype = node_order[nid - 1]
+                node = self.nodes.get(ntype)
+                if not node:
+                    continue
+
+                while True:
+                    self._print_node_detail(node, nid)
+                    try:
+                        sub = input("  输入子命令 > ").strip().lower()
+                    except EOFError:
+                        sub = ''
+
+                    if sub in ('', 'back', 'q'):
+                        break
+                    if sub.startswith('c') and sub[1:].isdigit():
+                        cn = int(sub[1:]) - 1
+                        if 0 <= cn < len(node.candidates):
+                            old = node.item
+                            node.item = node.candidates[cn]
+                            node.candidates[cn] = old
+                            node.confirmed = True
+                            print(f"  -> 已用候选[{cn+1}]替换")
+                        continue
+                    if sub == 'm':
+                        self._select_manual(node)
+                        continue
+                    if sub == 'x':
+                        node.confirmed = False
+                        print(f"  -> 已剔除该节点")
+                        break
+                    if sub == 'r':
+                        extract_map = {
+                            'first_post': self.extract_first_post,
+                            'first_media': self.extract_first_media,
+                            'first_official': self.extract_first_official,
+                            'peak': self.extract_peak
+                        }
+                        if ntype in extract_map:
+                            extract_map[ntype]()
+                            print(f"  -> 已重置为系统自动抽取结果")
+                        continue
+
+        for ntype in node_order:
+            node = self.nodes.get(ntype)
+            if node and node.item and not hasattr(node, 'confirmed'):
+                node.confirmed = True
+
         return self.nodes

@@ -87,6 +87,9 @@ class SentimentReviewCLI:
             print(f"      来源: {item.source[:40]} | 关键词命中: {','.join(item.keywords_hits[:3])}{kw_tag}")
         if len(items) > 10:
             print(f"      ... 其余 {len(items) - 10} 条省略")
+
+        qr = self.parser.format_quality_report_text()
+        print("\n" + qr)
         return items
 
     def step_extract_nodes(self, interactive: bool = False):
@@ -95,7 +98,7 @@ class SentimentReviewCLI:
         nodes = self.node_extractor.extract_all()
 
         if interactive:
-            self.node_extractor.interactive_confirm()
+            self.node_extractor.interactive_workbench()
         else:
             node_order = ['first_post', 'first_media', 'first_official', 'peak']
             for idx, ntype in enumerate(node_order, 1):
@@ -142,6 +145,13 @@ class SentimentReviewCLI:
         results = {}
         if self.parser:
             results['materials'] = [item.to_dict() for item in self.parser.items]
+            quality_report = self.parser.generate_quality_report()
+            results['import_quality'] = quality_report
+            qr_file = os.path.join(output_dir, f"{base}_导入质量报告.txt")
+            with open(qr_file, 'w', encoding='utf-8') as f:
+                f.write(self.parser.format_quality_report_text())
+            print(f"\n[输出] 导入质量报告已保存: {qr_file}")
+
         if self.node_extractor:
             results['nodes'] = {k: v.to_dict() for k, v in self.node_extractor.nodes.items()}
             results['timeline'] = self.node_extractor.get_timeline_summary()
@@ -149,11 +159,21 @@ class SentimentReviewCLI:
                 if t['time']:
                     t['time'] = t['time'].strftime('%Y-%m-%d %H:%M:%S')
         if self.consistency:
+            topic_dict = {}
+            for topic, entries in self.consistency.topic_groups.items():
+                safe_entries = []
+                for e in entries:
+                    entry_copy = dict(e)
+                    if 'statement_ref' in entry_copy:
+                        entry_copy['statement_ref'] = entry_copy['statement_ref'].to_dict()
+                    safe_entries.append(entry_copy)
+                topic_dict[topic] = safe_entries
             results['consistency'] = {
                 'official_statements': [s.to_dict() for s in self.consistency.official_statements],
                 'cs_statements': [s.to_dict() for s in self.consistency.cs_statements],
                 'media_quotations': [s.to_dict() for s in self.consistency.media_quotations],
-                'diffs': [d.to_dict() for d in self.consistency.diffs]
+                'diffs': [d.to_dict() for d in self.consistency.diffs],
+                'topic_groups': topic_dict
             }
         if self.agenda_gen:
             agenda = self.agenda_gen.generate_full_agenda()
@@ -162,12 +182,12 @@ class SentimentReviewCLI:
             agenda_file = os.path.join(output_dir, f"{base}_会议提纲.txt")
             with open(agenda_file, 'w', encoding='utf-8') as f:
                 f.write(agenda_text)
-            print(f"\n[输出] 会议提纲已保存: {agenda_file}")
+            print(f"[输出] 会议提纲已保存: {agenda_file}")
 
         if fmt == 'json':
             json_file = os.path.join(output_dir, f"{base}_分析结果.json")
             with open(json_file, 'w', encoding='utf-8') as f:
-                json.dump(results, f, ensure_ascii=False, indent=2)
+                json.dump(results, f, ensure_ascii=False, indent=2, default=str)
             print(f"[输出] 结构化结果已保存: {json_file}")
 
         elif fmt == 'markdown':
